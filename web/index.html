@@ -80,6 +80,12 @@ main{max-width:560px;margin:0 auto;display:grid;gap:12px}
 .qrow{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .errcard{background:#2a1414;border-color:#5c2b2b}
 .errcard b{color:#ffb8b8;font-size:17px}
+.fuelNow{display:flex;align-items:baseline;gap:8px}
+.fuelNow b{font-size:34px;line-height:1;font-variant-numeric:tabular-nums}
+.fuelBar{height:10px;border-radius:6px;background:var(--card2);border:1px solid var(--line);overflow:hidden}
+.fuelBar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--hot),var(--hot2));transition:width .4s}
+.fuelBar.low i{background:var(--bad)}
+.fuelNote{margin:0;color:var(--amber);font-size:13px}
 
 /* lists */
 .list{display:grid;gap:8px}
@@ -228,6 +234,24 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
       <div class="stat" id="voltTile"><b id="volt">--</b><span id="voltLbl">battery V</span></div>
       <div class="stat"><b id="case">--</b><span>heater body °C</span></div>
       <div class="stat"><b id="errShort">--</b><span>fault</span></div>
+    </div>
+    <div class="card" id="fuelCard" hidden>
+      <div class="row between"><h2>Fuel left</h2><span class="mute" id="fuelSince"></span></div>
+      <div class="fuelNow"><b id="fuelLeft">--</b><span class="mute" id="fuelOf"></span></div>
+      <div class="fuelBar" id="fuelBar"><i id="fuelFill"></i></div>
+      <p class="mute" id="fuelTxt" style="margin:0"></p>
+      <p class="fuelNote" id="fuelNote" hidden></p>
+      <button class="primary" id="fuelRefill">I've refilled the tank (full)</button>
+      <details><summary class="mute">Tank settings</summary>
+        <div class="grid2" style="margin-top:8px">
+          <label class="f">Tank size<select id="fuelTank"></select></label>
+          <label class="f">Warn me at<select id="fuelWarnAt"></select></label>
+          <label class="f">Not a full fill? Litres in the tank now<select id="fuelSet"></select></label>
+        </div>
+        <p class="mute" style="margin:8px 0 0">An estimate, not a gauge: the heater reports no fuel level, so the app counts the pump's strokes
+          at each power level while this phone is near the heater. If the heater is still burning when the phone comes back,
+          the whole time away is counted as burning.</p>
+      </details>
     </div>
     <div class="card" id="voltCard" hidden>
       <p class="mute" style="margin-top:0">The heater's voltmeter can be off. With the heater running, type what your voltmeter shows at the battery:
@@ -1010,6 +1034,7 @@ function render() {
   $("setVal").textContent = setVal == null ? "--" : setVal + (setMode === "temp" ? "°" : "");
   $("setHint").textContent = sm ? (sm.sleep_mode ? (sm.sleeping ? "sleep target" : "day target") : "target") + (sm.style === "classic" ? " · heater switches on and off" : " · the app sets the level") : setMode === "temp" ? "target room temperature" : "power level 1 – 10";
   renderSmart(h.smart);
+  renderFuel(h.smart);
   // stats + error
   $("volt").textContent = h.supply_voltage != null ? h.supply_voltage.toFixed(1) : "--";
   const vo = +h.volt_offset || 0;
@@ -1473,6 +1498,60 @@ function renderSmart(sm) {
   $("smTxt").textContent = `With the target at ${tn}°: ` + (st === "classic" ? `starts below ${+(tn - sm.below).toFixed(1)}°, ` : "") +
     `stops above ${+(tn + sm.above).toFixed(1)}°.` + (sm.enabled ? ` Now: ${sm.status}` : " Auto thermostat is off.");
 }
+// fuel left (Android app): tank size minus the litres burned since the last refill. Only an estimate.
+const FUEL_TANKS = [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100], FUEL_WARNS = [0, 1, 1.5, 2, 3, 4, 5];
+$("fuelTank").innerHTML = FUEL_TANKS.map(v => `<option value="${v}">${v} L</option>`).join("");
+$("fuelWarnAt").innerHTML = FUEL_WARNS.map(v => `<option value="${v}">${v ? v + " L left" : "no warning"}</option>`).join("");
+const fuelHours = h => h >= 10 ? Math.round(h) : Math.round(h * 2) / 2;
+function renderFuel(sm) {
+  const on = sm?.fuel_left != null && sm.tank_l > 0;
+  $("fuelCard").hidden = !on;
+  if (!on) return;
+  const tank = sm.tank_l, left = sm.fuel_left;
+  $("fuelLeft").textContent = `${left.toFixed(1)} L`;
+  $("fuelOf").textContent = `of ${tank} L · estimate`;
+  $("fuelFill").style.width = `${Math.max(0, Math.min(100, left / tank * 100))}%`;
+  $("fuelBar").classList.toggle("low", !!sm.fuel_low);
+  // litres per hour at a level = pump strokes per second x 0.022 ml x 3600 s
+  const perH = hz => hz * 0.022 * 3.6;
+  $("fuelSince").textContent = sm.fuel_refilled_at ? `refilled ${whenTxt(sm.fuel_refilled_at * 1000)}` : "";
+  $("fuelTxt").textContent = !sm.fuel_refilled_at ? "Fill the tank, then tap the button below: the count starts from a full tank."
+    : left <= 0 ? "By the count the tank is empty."
+    : `Enough for about ${fuelHours(left / perH(sm.pump_hz_max))} h at level 10, or ${fuelHours(left / perH(sm.pump_hz_min))} h at level 1.`;
+  const notes = [sm.fuel_low ? `Fuel low (${sm.fuel_warn_l} L or less): fill the tank.` : "",
+    sm.fuel_unseen ? "The heater ran while this phone was away: there may be less than shown. Check the tank when you can." : ""].filter(Boolean);
+  $("fuelNote").hidden = !notes.length;
+  $("fuelNote").textContent = notes.join(" ");
+  if ($("fuelCard").contains(document.activeElement) && document.activeElement.tagName === "SELECT") return;
+  const near = (vals, x) => vals.reduce((a, b) => Math.abs(b - x) < Math.abs(a - x) ? b : a);
+  $("fuelTank").value = String(near(FUEL_TANKS, tank));
+  $("fuelWarnAt").value = String(near(FUEL_WARNS, sm.fuel_warn_l ?? 0));
+  if ($("fuelSet").dataset.tank !== String(tank)) {
+    $("fuelSet").dataset.tank = String(tank);
+    $("fuelSet").innerHTML = `<option value="">choose…</option>` +
+      Array.from({length: Math.floor(tank)}, (_, i) => i + 1).map(v => `<option value="${v}">${v} L</option>`).join("");
+  }
+  $("fuelSet").value = "";
+}
+// a second tap confirms: one slip of the thumb must not reset the count
+let fuelArmed = 0;
+$("fuelRefill").onclick = () => {
+  const b = $("fuelRefill");
+  if (Date.now() - fuelArmed > 5000) {
+    fuelArmed = Date.now(); b.textContent = "Tap again: the tank is full";
+    setTimeout(() => { if (Date.now() - fuelArmed >= 5000) b.textContent = "I've refilled the tank (full)"; }, 5100);
+    return;
+  }
+  fuelArmed = 0; b.textContent = "I've refilled the tank (full)";
+  act(api("api/refill", "POST", {}), "Tank full: counting from here").then(load);
+};
+$("fuelSet").onchange = () => {
+  const v = +$("fuelSet").value;
+  if (v > 0) act(api("api/refill", "POST", {left: v}), `Tank set to ${v} L`).then(() => { document.activeElement?.blur(); load(); });
+};
+$("fuelTank").onchange = $("fuelWarnAt").onchange = () =>
+  act(api("api/smart", "POST", {tank_l: +$("fuelTank").value, fuel_warn_l: +$("fuelWarnAt").value}), "Settings saved")
+    .then(() => { document.activeElement?.blur(); load(); });
 function sendSmart() {
   const b = {source: $("smSrc").value, style: $("smStyle").value};
   for (const [id, [k]] of Object.entries(SM)) b[k] = +$(id).value;

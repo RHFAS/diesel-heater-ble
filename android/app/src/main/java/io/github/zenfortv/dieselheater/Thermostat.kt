@@ -119,6 +119,9 @@ class Thermostat(
         o.put("target_now", targetNow()).put("sleeping", sleepMode && sleeping()).put("style", style)
         logic.phase?.let { o.put("phase", it.name.lowercase()) }
         o.put("fuel_today", r1(fuelToday * 100) / 100).put("fuel_total", r1(fuelTotal * 10) / 10)
+        // fuel left in the tank (estimate): tank size minus what was burned since the last refill
+        o.put("fuel_left", r1(gauge.left(d("tank_l")))).put("fuel_since_refill", r1(gauge.sinceRefill))
+            .put("fuel_low", fuelLow()).put("fuel_unseen", gauge.unseen).put("fuel_refilled_at", refilledAt)
         // what the algorithm chose right now (shown under the Auto settings)
         if (style == "auto") settings().let { ThermoLogic.tuned(it, logic.coldSession) }.let { t ->
             o.put("tuned", JSONObject().put("boost_until", t.plan!!.boostUntil).put("approach_level", t.plan.approachLevel)
@@ -144,6 +147,8 @@ class Thermostat(
             .put("cold_restart", d("cold_restart").coerceIn(5.0, 22.0))
             .put("day_target", d("day_target").coerceIn(8.0, MAX_TARGET)).put("night_target", d("night_target").coerceIn(8.0, MAX_TARGET))
             .put("pump_hz_min", d("pump_hz_min").coerceIn(0.5, 3.0)).put("pump_hz_max", d("pump_hz_max").coerceIn(3.0, 8.0))
+            .put("tank_l", d("tank_l").coerceIn(1.0, 100.0))
+        cfg.put("fuel_warn_l", d("fuel_warn_l").coerceIn(0.0, d("tank_l")))
         // the weather place is optional: kept only when both numbers are valid
         val lat = d("lat"); val lon = d("lon")
         if (lat.isNaN() || lon.isNaN()) { cfg.remove("lat"); cfg.remove("lon") }
@@ -200,24 +205,53 @@ class Thermostat(
     private var fuelToday = prefs.getFloat("fuel_today", 0f).toDouble()
     private var fuelTotal = prefs.getFloat("fuel_total", 0f).toDouble()
     private var fuelDay = prefs.getString("fuel_day", "") ?: ""
-    private var lastTickAt = 0.0
+    // fuel left: FuelGauge takes the same litres off the tank and handles the time the phone was away
+    // (kept on the phone, so it survives the app being closed or the phone restarting)
+    private val gauge = FuelGauge(prefs.getFloat("fuel_since_refill", 0f).toDouble(),
+        java.lang.Double.longBitsToDouble(prefs.getLong("fuel_seen_at", 0L)), prefs.getBoolean("fuel_seen_burning", false),
+        prefs.getInt("fuel_seen_level", 0), prefs.getBoolean("fuel_unseen", false))
+    private var refilledAt = java.lang.Double.longBitsToDouble(prefs.getLong("fuel_refilled_at", 0L))
+    private var lowWarned = prefs.getBoolean("fuel_low_warned", false)
+    private fun fuelLow() = d("fuel_warn_l") > 0 && gauge.left(d("tank_l")) <= d("fuel_warn_l")
+    private fun saveFuel() {
+        fuelSavedAt = nowS()
+        prefs.edit().putFloat("fuel_today", fuelToday.toFloat()).putFloat("fuel_total", fuelTotal.toFloat()).putString("fuel_day", fuelDay)
+            .putFloat("fuel_since_refill", gauge.sinceRefill.toFloat()).putLong("fuel_seen_at", java.lang.Double.doubleToLongBits(gauge.lastSeenAt))
+            .putBoolean("fuel_seen_burning", gauge.lastBurning).putInt("fuel_seen_level", gauge.lastLevel)
+            .putBoolean("fuel_unseen", gauge.unseen).putLong("fuel_refilled_at", java.lang.Double.doubleToLongBits(refilledAt))
+            .putBoolean("fuel_low_warned", lowWarned).apply()
+    }
     private fun countFuel(f: JSONObject) {
-        val now = nowS(); val dt = if (lastTickAt > 0) now - lastTickAt else 0.0
-        lastTickAt = now
+        val now = nowS()
         val day = iso(java.time.LocalDateTime.now()).substring(0, 10)
         if (day != fuelDay) { fuelDay = day; fuelToday = 0.0 }
-        if (f.optInt("running_state", 0) == 1 && f.optInt("running_step", 0) == 3 && dt in 0.0..60.0) {
-            val lv = f.optInt("set_level", 5).coerceIn(1, 10)
-            val hz = d("pump_hz_min") + (lv - 1) * (d("pump_hz_max") - d("pump_hz_min")) / 9
-            val l = hz * dt * STROKE_ML / 1000
-            fuelToday += l; fuelTotal += l
-        }
-        if (now - fuelSavedAt > 300) {
-            fuelSavedAt = now
-            prefs.edit().putFloat("fuel_today", fuelToday.toFloat()).putFloat("fuel_total", fuelTotal.toFloat()).putString("fuel_day", fuelDay).apply()
-        }
+        // only a fresh reading from a connected heater counts: an old one says nothing about now
+        val seen = heater.connected && now - heater.updatedAt in 0.0..30.0
+        val burning = f.optInt("running_state", 0) == 1 && f.optInt("running_step", 0) == 3
+        val wasUnseen = gauge.unseen; val before = gauge.lastSeenAt
+        val l = gauge.step(now, seen, burning, f.optInt("set_level", 5), d("pump_hz_min"), d("pump_hz_max"))
+        fuelToday += l; fuelTotal += l
+        val gap = seen && before > 0 && now - before > FuelGauge.GAP_S
+        if (gap && l > 0) log("fuel", "phone away ${((now - before) / 60).toInt()} min, heater still burning: counted ${ThermoLogic.fmt(l)} L as burned")
+        if (gauge.unseen && !wasUnseen) log("fuel", "the heater ran while the phone was away: the fuel left may be less than shown")
+        var changed = gap || gauge.unseen != wasUnseen
+        val low = fuelLow()
+        if (low && !lowWarned) {
+            lowWarned = true; changed = true
+            alert("Fuel low: about ${ThermoLogic.fmt(gauge.left(d("tank_l")))} L left (estimate). Fill the tank, then tap \"I've refilled\" in the app.")
+        } else if (!low && lowWarned) { lowWarned = false; changed = true }
+        // the gauge's place in time is saved often: after the app is closed it is how a gap is noticed
+        if (now - fuelSavedAt > 30 || changed) saveFuel()
     }
     private var fuelSavedAt = 0.0
+
+    /** the tank was filled: full, or `left` litres in it now */
+    @Synchronized fun refill(left: Double? = null) {
+        gauge.refill(d("tank_l"), left?.takeIf { !it.isNaN() })
+        refilledAt = nowS(); lowWarned = false
+        saveFuel()
+        log("fuel", "refilled: ${ThermoLogic.fmt(gauge.left(d("tank_l")))} L in the tank")
+    }
     private var levelSentAt = 0.0
 
     @Synchronized fun tick(eager: Boolean = false) {
@@ -288,9 +322,8 @@ class Thermostat(
         const val MAX_TARGET = 30.0
         private val KEYS = listOf("target", "below", "above", "min_on_min", "min_off_min", "min_volt", "offset", "source", "phone_offset", "lat", "lon",
             "style", "warm_below", "boost_level", "boost_until", "approach_level", "hold_level", "cold_restart",
-            "sleep_mode", "sleep_at", "wake_at", "day_target", "night_target", "pump_hz_min", "pump_hz_max")
+            "sleep_mode", "sleep_at", "wake_at", "day_target", "night_target", "pump_hz_min", "pump_hz_max", "tank_l", "fuel_warn_l")
         val STYLES = listOf("auto", "custom", "classic")
-        const val STROKE_ML = 0.022
         val DEFAULTS: JSONObject = JSONObject().put("enabled", false).put("target", 21.0)
             .put("below", 1.0).put("above", 1.0).put("min_on_min", 10.0).put("min_off_min", 10.0)
             .put("min_volt", 11.8).put("offset", 0.0).put("source", "heater").put("phone_offset", 0.0)
@@ -299,5 +332,7 @@ class Thermostat(
             .put("approach_level", 2).put("hold_level", 1).put("cold_restart", 16.0)
             .put("sleep_mode", false).put("sleep_at", "22:30").put("wake_at", "07:00").put("day_target", 21.0).put("night_target", 19.0)
             .put("pump_hz_min", 1.6).put("pump_hz_max", 5.5)
+            // fuel left: tank size and the level that raises the "fuel low" alert (0 = no alert), in litres
+            .put("tank_l", 10.0).put("fuel_warn_l", 2.0)
     }
 }

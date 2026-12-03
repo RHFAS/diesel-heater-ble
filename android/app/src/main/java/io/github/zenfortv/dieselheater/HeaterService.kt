@@ -252,6 +252,8 @@ class HeaterService : Service() {
             }
             "smart" -> { thermo.configure(b); onState(); thermo.state() }
             "ack" -> { thermo.ack(b.getString("key")); onState(); ok(true) }
+            // fuel left: POST {} = the tank is full, {left: litres} = that much is in it now
+            "refill" -> { thermo.refill(if (b.has("left")) b.optDouble("left") else null); onState(); thermo.state() }
             "sync_clock" -> ok(h.syncClock(true))
             "set_clock" -> ok(h.setClock(b.getString("time")))
             "pause" -> { releaseUntil = 0.0; h.setPaused(b.optBoolean("paused")); ok(true) }  // from the page: until switched back

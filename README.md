@@ -1,5 +1,10 @@
 # Diesel Heater BLE
 
+> **This fork adds a "Fuel left" card to the Android app:** tank size, an "I've refilled" button, litres left and a
+> low-fuel alert. It is an estimate counted from the power level and running time (the heater reports no fuel level).
+> If the heater is still burning when the phone comes back in range, the whole time away is counted as burning.
+> Built by GitHub Actions (`.github/workflows/android.yml`); the APK is on the Releases page of this fork.
+
 Turn your Chinese diesel heater (Vevor, BYD and other heaters that use the **AirHeaterBLE** app) on and off from your phone's
 browser over Bluetooth. You don't need to install an app, run a server or use a cloud account: open the page, connect, and tap **Turn on**.
 

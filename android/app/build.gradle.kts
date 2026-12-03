@@ -17,6 +17,9 @@ android {
     sourceSets["main"].assets.srcDirs("../../web")
     buildTypes {
         release {
+            // this fork installs next to the original app instead of replacing it
+            applicationIdSuffix = ".fuel"
+            versionNameSuffix = "-fuel1"
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("debug")
         }
