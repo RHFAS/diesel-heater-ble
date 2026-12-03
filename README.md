@@ -4,6 +4,11 @@
 > low-fuel alert. It is an estimate counted from the power level and running time (the heater reports no fuel level).
 > If the heater is still burning when the phone comes back in range, the whole time away is counted as burning.
 > Built by GitHub Actions (`.github/workflows/android.yml`); the APK is on the Releases page of this fork.
+>
+> **Clock, tested on a Vevor 8 kW (unencrypted AA66, Bluetooth name `BYD-…`):** the heater acknowledges the
+> set-clock command (cmd 10) but does not apply it, so "Sync now" has no effect on this model. Set the clock on the
+> panel instead: from the normal screen hold **M** for 3 s, tap **M** to select, **▲ / ▼** to change, hold **M** for
+> 3 s to save. Holding **▲** for 3 s shows `rtE`: that is remote-control pairing, not the clock.
 
 Turn your Chinese diesel heater (Vevor, BYD and other heaters that use the **AirHeaterBLE** app) on and off from your phone's
 browser over Bluetooth. You don't need to install an app, run a server or use a cloud account: open the page, connect, and tap **Turn on**.
